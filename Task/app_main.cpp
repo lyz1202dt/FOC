@@ -7,6 +7,8 @@
 #include "drv8301.hpp"
 #include "encoder.hpp"
 #include "hardware.hpp"
+#include "hall.hpp"
+#include "main.h"
 #include "i2c.hpp"
 #include "projdefs.h"
 #include "spi.hpp"
@@ -23,7 +25,10 @@ void motor_slow_loop(void* param);
 
 // 存储配置数据
 static Flash flash;
-void load_components_from_config(Encoder*& encoder, MotorDriver*& driver);
+static bsp::GpioPin hall_a(HALL_A_GPIO_Port, HALL_A_Pin);
+static bsp::GpioPin hall_b(HALL_B_GPIO_Port, HALL_B_Pin);
+static bsp::GpioPin hall_c(HALL_C_GPIO_Port, HALL_C_Pin);
+void load_components_from_config(Encoder*& encoder, MotorDriver*& driver, HALL*& hall_encoder);
 
 // 组装电机控制器
 CommManager comm_manager(2);
@@ -46,8 +51,9 @@ extern "C" void app_main(void* param) {
     //根据Flash配置，构造当前要使用的组件
     Encoder* encoder;
     MotorDriver* driver;
-    load_components_from_config(encoder,driver);
-    motor->install_driver(encoder, driver);
+    HALL* hall_encoder = nullptr;
+    load_components_from_config(encoder, driver, hall_encoder);
+    motor->install_driver(encoder, driver, hall_encoder);
 
     //组织通信接口
     uart_comm.init();
@@ -93,13 +99,17 @@ void motor_slow_loop(void* param) {
 }
 
 // 启动阶段调用一次，构建的组件在整个应用生命周期内供 motor 使用。
-void load_components_from_config(Encoder*& encoder, MotorDriver*& driver) {
+void load_components_from_config(Encoder*& encoder, MotorDriver*& driver, HALL*& hall_encoder) {
     int encoder_type = 0;
     flash.read_value("components/encoder", encoder_type);
     switch (encoder_type) {
     case 0: encoder = new VirtualEncoder(flash); break;
     case 1: encoder = new AS5600(flash, BSP::sensor_i2c_bus()); break;
     case 2: encoder = new AS5047P(flash, BSP::sensor_spi_bus(), BSP::sensor_spi_cs()); break;
+    case 3:
+        hall_encoder = new HALL(flash, hall_a, hall_b, hall_c);
+        encoder = hall_encoder;
+        break;
     default: encoder = nullptr; break;
     }
 
