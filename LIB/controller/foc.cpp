@@ -2,6 +2,7 @@
 #include "arm_math.h"
 #include "hardware.hpp"
 #include <cmath>
+#include <cstring>
 
 FOC::FOC(Flash &flash) : Controller(flash) {
     load_config();
@@ -116,10 +117,18 @@ bool FOC::get_output(float& v1, float& v2, float& v3) {
 }
 
 void FOC::controller_reference(void* ref,size_t size) {
-    exp_iq_=*static_cast<float*>(ref);              //在FOC模式下，将ref视作q轴电流参考值
+    float requested_iq = 0.0f;
+    std::memcpy(&requested_iq, ref, sizeof(requested_iq));
+    if (!std::isfinite(requested_iq)) {
+        return;
+    }
+    const uint32_t interrupt_mask = __get_PRIMASK();
+    __disable_irq();
+    exp_iq_ = requested_iq;
+    __set_PRIMASK(interrupt_mask);
 }
 
 void FOC::controller_status(void* ref,size_t size){
-    if(size==sizeof(float))
+    if(ref != nullptr && size==sizeof(float))
         *static_cast<float*>(ref)=cur_iq_;
 }

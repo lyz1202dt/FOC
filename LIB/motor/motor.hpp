@@ -22,7 +22,7 @@ public:
     // 仅在首次调用 init() 前装配；组件由调用方持有，生命周期须覆盖 Motor。
     bool install_driver(Encoder* encoder, MotorDriver* driver, HALL* hall_encoder);
     bool init();  // 在线程上下文准备采样；功率输出关闭，随后由 INIT 状态执行上电流程。
-    bool enable(bool enable);  //是否开启功率输出
+    bool enable(bool enable);  // 仅由 slow_loop 在任务上下文调用
     bool fast_loop();  //在PWM更新中断中调用
     bool slow_loop();   //慢循环，维护状态更新，心跳保活包等
     bool handle_event();    //处理事件（在线程上下文阻塞等待命令）
@@ -64,6 +64,8 @@ private:
     bool on_command(Command* data);
     bool notify_error(uint8_t error);
     void stop_output();
+    bool begin_transition(State target_state, Controller* target_controller, bool enable_after);
+    bool begin_normal_mode_from_config();
 
     BSP::SVPWM& svpwm_;
     tools::MemoryPoll memory_poll_;
@@ -79,9 +81,16 @@ private:
     int slow_loop_cnt{0};
     //Controllers
     Controller* controllers_[ControllerType::CONTROLLER_NUM]{};
-    //当前状态
+    // 仅 slow_loop 写状态；控制器指针由 slow_loop 发布、fast_loop 在 PWM 边界确认。
     State state{State::INIT};
-    State next_state{State::INIT};
+    State transition_state_{State::INIT};
+    bool transition_pending_{false};
+    bool transition_enable_{false};
+    // handle_event 写请求，slow_loop 取走；共享访问使用短暂中断屏蔽。
+    State requested_mode_{State::INIT};
+    bool mode_request_pending_{false};
+    int8_t requested_enable_{-1};
+    bool clear_error_requested_{false};
     //code
     uint8_t core_error_{0};
 };

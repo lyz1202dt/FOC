@@ -179,11 +179,18 @@ bool Motor::init() {
 }
 
 bool Motor::fast_loop() {
-    if (core_error_)                                           // 错误码没有清除，不执行控制
-        return false;
-
     if (!motor_is_ready_) {
         return true;
+    }
+
+    // 慢循环发布请求后，只在 PWM 周期边界更换控制器。故障时也要确认空闲控制器。
+    if (next_controller_ && next_controller_ != controller_) {
+        controller_ = next_controller_;
+        controller_->reset();
+    }
+
+    if (core_error_) {
+        return false;
     }
 
     // 驱动器在此轮询故障 GPIO；ISR 中不读取 SPI 状态寄存器。
@@ -199,11 +206,6 @@ bool Motor::fast_loop() {
     if (next_estimater_ && next_estimater_ != estimater_) {
         estimater_ = next_estimater_;
     }
-    if (next_controller_ && next_controller_ != controller_) {
-        controller_ = next_controller_;
-        controller_->reset();
-    }
-
     float dcbus_vol;
     float current[3];
     float voltage[3]{last_voltage_[0], last_voltage_[1], last_voltage_[2]};
@@ -270,46 +272,34 @@ bool Motor::handle_event() {
     xQueueReceive(event_queue_, &command, portMAX_DELAY);
     uint32_t cmd = command->cmd;
     bool success = true;
-    if (cmd == 0x01)                                           // 启动/停止控制输出fast_loop
+    if (cmd == 0x01)                                           // 请求启动/停止功率输出
     {
-        enable(command->data[0] ? true : false);
-    } else if (cmd == 0x02)                                    // 请求切入IDEL模式
-    {
-        Controller* controller        = controllers_[ControllerType::CONTROLLER_IDEL];
-        const uint32_t interrupt_mask = __get_PRIMASK();
-        __disable_irq();
-        next_controller_ = controller;
-        next_state       = State::IDEL;
-        __set_PRIMASK(interrupt_mask);
-    } else if (cmd == 0x03)                                    // 请求切入开环测试
-    {
-        if (core_error_ == 0)                                  // 无错误允许切换
-        {
-            Controller* controller = controllers_[ControllerType::CONTROLLER_TEST];
-            // Flash 配置在任务上下文读取，随后发布控制器切换。
-            static_cast<VOC*>(controller)->load_config();
+        if (command->size != 1U) {
+            success = false;
+        } else {
             const uint32_t interrupt_mask = __get_PRIMASK();
             __disable_irq();
-            next_controller_ = controller;
-            next_state       = State::TEST;
+            requested_enable_ = command->data[0] != 0U ? 1 : 0;
             __set_PRIMASK(interrupt_mask);
         }
-    } else if (cmd == 0x04)                                    // 请求切入FOC闭环
+    } else if (cmd == 0x02 || cmd == 0x03 || cmd == 0x04)       // 只提交模式请求，由慢循环迁移
     {
-        if (core_error_ == 0)                                  // 无错误允许切换
-        {
-            Controller* controller = controllers_[ControllerType::CONTROLLER_FOC];
-            // Flash 配置在任务上下文读取，随后发布控制器切换。
-            static_cast<class FOC*>(controller)->load_config();
+        if (command->size != 0U) {
+            success = false;
+        } else {
             const uint32_t interrupt_mask = __get_PRIMASK();
             __disable_irq();
-            next_controller_ = controller;
-            next_state       = State::FOC;
+            requested_mode_ = cmd == 0x02 ? State::IDEL : (cmd == 0x03 ? State::TEST : State::FOC);
+            mode_request_pending_ = true;
             __set_PRIMASK(interrupt_mask);
         }
     } else if (cmd == 0x05)                                    // 设置FOC参考力矩电流
     {
-        controllers_[ControllerType::CONTROLLER_FOC]->controller_reference(command->data, sizeof(float));
+        if (command->size != sizeof(float)) {
+            success = false;
+        } else {
+            controllers_[ControllerType::CONTROLLER_FOC]->controller_reference(command->data, sizeof(float));
+        }
     } else if (cmd == 0x06)                                    // 请求获取电机状态
     {
         uint8_t send_buffer[sizeof(Command) + sizeof(MotorStatus)];
@@ -317,8 +307,11 @@ bool Motor::handle_event() {
         pack->cmd            = 0x16;
         pack->size           = sizeof(MotorStatus);
         MotorStatus* payload = (MotorStatus*)pack->data;
+        const uint32_t interrupt_mask = __get_PRIMASK();
+        __disable_irq();
         controller_->controller_status(&(payload->current), sizeof(float));
         estimater_->get_value(payload->position, payload->velocity);
+        __set_PRIMASK(interrupt_mask);
         payload->status = 0;                                   // TODO:填写状态/错误码
 
 
@@ -383,19 +376,14 @@ bool Motor::handle_event() {
         }
     } else if (cmd == 0x0A) // 清除错误信息
     {
-        core_error_ = 0;
-    } else if (cmd == 0xFF) // 驱动器错误
-    {
         const uint32_t interrupt_mask = __get_PRIMASK();
         __disable_irq();
-        next_controller_ = controller_ = controllers_[ControllerType::CONTROLLER_IDEL];
-        controller_->reset();
-        next_state = state = State::ERROR;
-        bsp::hardware::led.write(true);
+        clear_error_requested_ = true;
         __set_PRIMASK(interrupt_mask);
-
+    } else if (cmd == 0xFF) // 驱动器错误
+    {
         // 在任务上下文且恢复中断后发起 SPI 传输，完成回调依赖中断。
-        // 只读取故障类型，不清除硬件故障或恢复功率输出。
+        // 状态迁移由 slow_loop 读取 ISR 锁存的 core_error_ 后执行。
         if (driver_ != nullptr) {
             driver_->update_error();
         }
@@ -404,156 +392,205 @@ bool Motor::handle_event() {
     return success;
 }
 
-// 启动状态机及状态反馈；仅由慢循环任务调用。
-bool Motor::slow_loop() {
+// 只由慢循环任务调用。先关输出，再发布目标；ISR 确认后才允许重新使能。
+bool Motor::begin_transition(State target_state, Controller* target_controller, bool enable_after) {
+    if (target_controller == nullptr || !enable(false)) {
+        return false;
+    }
+    transition_state_ = target_state;
+    transition_enable_ = enable_after;
     const uint32_t interrupt_mask = __get_PRIMASK();
     __disable_irq();
-    const State current_state = state;
+    const bool already_active = controller_ == target_controller;
+    if (!already_active) {
+        next_controller_ = target_controller;
+        transition_pending_ = true;
+    }
+    __set_PRIMASK(interrupt_mask);
+    if (already_active) {
+        if (enable_after && !enable(true)) {
+            return false;
+        }
+        state = target_state;
+    }
+    return true;
+}
+
+// 启动及各校准结束后共用同一条自动启动路径。
+bool Motor::begin_normal_mode_from_config() {
+    if (hall_encoder_ != nullptr && !hall_encoder_->calibrated()) {
+        core_error_ = 0x23;
+        return false;
+    }
+    int32_t auto_start = 0;
+    flash_.read_value("setup/auto", auto_start);
+    if (auto_start != 0) {
+        static_cast<VOC*>(controllers_[ControllerType::CONTROLLER_TEST])->load_config();
+    }
+    return begin_transition(auto_start != 0 ? State::TEST : State::IDEL,
+                            controllers_[auto_start != 0 ? ControllerType::CONTROLLER_TEST : ControllerType::CONTROLLER_IDEL],
+                            auto_start != 0);
+}
+
+// 状态、校准流程和功率使能只由本任务推进。
+bool Motor::slow_loop() {
+    int8_t power_request = -1;
+    bool clear_error = false;
+    const uint32_t interrupt_mask = __get_PRIMASK();
+    __disable_irq();
+    power_request = requested_enable_;
+    requested_enable_ = -1;
+    clear_error = clear_error_requested_;
+    clear_error_requested_ = false;
     __set_PRIMASK(interrupt_mask);
 
-    if (current_state == State::INIT) {
+    if (power_request == 0) {
+        transition_enable_ = false;
+        (void)enable(false);
+    } else if (power_request > 0 && transition_pending_) {
+        transition_enable_ = true;
+    }
+
+    if (transition_pending_) {
+        __disable_irq();
+        const bool switched = controller_ == next_controller_;
+        __set_PRIMASK(interrupt_mask);
+        if (!switched) {
+            return true;
+        }
+        transition_pending_ = false;
+        if (transition_enable_ && !enable(true)) {
+            core_error_ = 0x22;
+            (void)begin_transition(State::ERROR, controllers_[ControllerType::CONTROLLER_IDEL], false);
+            return false;
+        }
+        state = transition_state_;
+        return true;
+    }
+
+    if (clear_error && state == State::ERROR) {
+        core_error_ = 0U;
+    }
+
+    if (state == State::INIT) {
         int32_t motor_calibrate = 0;
         flash_.read_value("setup/motor_calib", motor_calibrate);
-        if (motor_calibrate) {
-            __disable_irq();
-            if (enable(true)) {
-                next_controller_ = controllers_[ControllerType::CONTROLLER_MOTOR_CALIB];
-                next_state       = State::MOTOR_MEASURE;
-            } else {
+        if (motor_calibrate != 0) {
+            if (!begin_transition(State::MOTOR_MEASURE, controllers_[ControllerType::CONTROLLER_MOTOR_CALIB], true)) {
                 core_error_ = 0x22;
-                next_state  = State::ERROR;
             }
-            __set_PRIMASK(interrupt_mask);
         } else {
-            int32_t calibrate = 1;
-            flash_.read_value("setup/encoder_calib", calibrate);
-            if (calibrate) {
-                __disable_irq();
-                enable(true);
-                next_controller_ = controllers_[hall_encoder_ != nullptr ? ControllerType::CONTROLLER_HALL_CALIB
-                                                                          : ControllerType::CONTROLLER_ENCODER_CALIB];
-                next_state = hall_encoder_ != nullptr ? State::HALL_MEASURE : State::MEASURE;
-                __set_PRIMASK(interrupt_mask);
-            } else {
-                // 跳过校准时，霍尔必须已有有效的边沿表。
-                if (hall_encoder_ != nullptr && !hall_encoder_->calibrated()) {
+            int32_t encoder_calibrate = 1;
+            flash_.read_value("setup/encoder_calib", encoder_calibrate);
+            if (encoder_calibrate != 0) {
+                if (!begin_transition(hall_encoder_ != nullptr ? State::HALL_MEASURE : State::MEASURE,
+                                      controllers_[hall_encoder_ != nullptr ? ControllerType::CONTROLLER_HALL_CALIB
+                                                                            : ControllerType::CONTROLLER_ENCODER_CALIB], true)) {
                     core_error_ = 0x23;
-                    next_state  = State::ERROR;
-                } else {
-                    int32_t auto_start = 0;
-                    flash_.read_value("setup/auto", auto_start);
-                    if (auto_start) {
-                        static_cast<class VOC*>(controllers_[ControllerType::CONTROLLER_TEST])->load_config();
-                    }
-                    __disable_irq();
-                    next_controller_ = controllers_[auto_start ? ControllerType::CONTROLLER_TEST : ControllerType::CONTROLLER_IDEL];
-                    next_state       = auto_start ? State::TEST : State::IDEL;
-                    enable(auto_start != 0);
-                    __set_PRIMASK(interrupt_mask);
                 }
+            } else if (!begin_normal_mode_from_config() && core_error_ == 0U) {
+                core_error_ = 0x22;
             }
         }
-    } else if (current_state == State::MOTOR_MEASURE) {
+    } else if (state == State::MOTOR_MEASURE) {
         MotorCalib::Result result{};
         auto* calib = static_cast<MotorCalib*>(controllers_[ControllerType::CONTROLLER_MOTOR_CALIB]);
         if (calib->get_result(result)) {
-            enable(false);
+            (void)enable(false);
             if (!result.success || !flash_.write_value("foc/phase_resistance", result.resistance)
-                || !flash_.write_value("foc/phase_inductance", result.inductance) || !flash_.write_value("foc/pid/kp", result.kp)
+                || !flash_.write_value("foc/phase_inductance", result.inductance)
+                || !flash_.write_value("foc/pid/kp", result.kp)
                 || !flash_.write_value("foc/pid/ki", result.ki)) {
                 core_error_ = 0x22;
-                next_state  = State::ERROR;
             } else {
                 int32_t encoder_calibrate = 1;
                 flash_.read_value("setup/encoder_calib", encoder_calibrate);
-                if (encoder_calibrate) {
-                    __disable_irq();
-                    next_controller_ = controllers_[hall_encoder_ != nullptr ? ControllerType::CONTROLLER_HALL_CALIB
-                                                                              : ControllerType::CONTROLLER_ENCODER_CALIB];
-                    next_state = hall_encoder_ != nullptr ? State::HALL_MEASURE : State::MEASURE;
-                    enable(true);
-                    __set_PRIMASK(interrupt_mask);
-                } else {
-                    if (hall_encoder_ != nullptr && !hall_encoder_->calibrated()) {
+                if (encoder_calibrate != 0) {
+                    if (!begin_transition(hall_encoder_ != nullptr ? State::HALL_MEASURE : State::MEASURE,
+                                          controllers_[hall_encoder_ != nullptr ? ControllerType::CONTROLLER_HALL_CALIB
+                                                                                : ControllerType::CONTROLLER_ENCODER_CALIB], true)) {
                         core_error_ = 0x23;
-                        next_state  = State::ERROR;
-                    } else {
-                        int32_t auto_start = 0;
-                        flash_.read_value("setup/auto", auto_start);
-                        if (auto_start) {
-                            static_cast<VOC*>(controllers_[ControllerType::CONTROLLER_TEST])->load_config();
-                        }
-                        __disable_irq();
-                        next_controller_ = controllers_[auto_start ? ControllerType::CONTROLLER_TEST : ControllerType::CONTROLLER_IDEL];
-                        next_state       = auto_start ? State::TEST : State::IDEL;
-                        enable(auto_start != 0);
-                        __set_PRIMASK(interrupt_mask);
                     }
+                } else if (!begin_normal_mode_from_config() && core_error_ == 0U) {
+                    core_error_ = 0x22;
                 }
             }
         }
-    } else if (current_state == State::HALL_MEASURE) {
+    } else if (state == State::HALL_MEASURE) {
         HALL::Calibration calibration{};
         bool success = false;
-        auto* calib  = static_cast<HALLCalib*>(controllers_[ControllerType::CONTROLLER_HALL_CALIB]);
+        auto* calib = static_cast<HALLCalib*>(controllers_[ControllerType::CONTROLLER_HALL_CALIB]);
         if (calib->get_result(calibration, success)) {
-            enable(false);
+            (void)enable(false);
             if (!success || !hall_encoder_->set_calibration(calibration) || !hall_encoder_->enable()
                 || !flash_.write_value("foc/offset", 0.0f)) {
                 core_error_ = 0x23;
-                next_state  = State::ERROR;
-            } else {
-                int32_t auto_start = 0;
-                flash_.read_value("setup/auto", auto_start);
-                if (auto_start) {
-                    static_cast<VOC*>(controllers_[ControllerType::CONTROLLER_TEST])->load_config();
-                }
-                __disable_irq();
-                next_controller_ = controllers_[auto_start ? ControllerType::CONTROLLER_TEST : ControllerType::CONTROLLER_IDEL];
-                next_state       = auto_start ? State::TEST : State::IDEL;
-                enable(auto_start != 0);
-                __set_PRIMASK(interrupt_mask);
+            } else if (!begin_normal_mode_from_config() && core_error_ == 0U) {
+                core_error_ = 0x22;
             }
         }
-    } else if (current_state == State::MEASURE) {
-        auto* calib  = static_cast<EncoderCalib*>(controllers_[ControllerType::CONTROLLER_ENCODER_CALIB]);
+    } else if (state == State::MEASURE) {
+        auto* calib = static_cast<EncoderCalib*>(controllers_[ControllerType::CONTROLLER_ENCODER_CALIB]);
         float offset = 0.0f;
         if (calib->get_offset(offset)) {
-            enable(false);
-            flash_.write_value("foc/offset", offset);
-            int32_t auto_start = 0;
-            flash_.read_value("setup/auto", auto_start);
-            if (auto_start) {
-                static_cast<class VOC*>(controllers_[ControllerType::CONTROLLER_TEST])->load_config();
+            (void)enable(false);
+            if (!flash_.write_value("foc/offset", offset)) {
+                core_error_ = 0x23;
+            } else if (!begin_normal_mode_from_config() && core_error_ == 0U) {
+                core_error_ = 0x22;
             }
-            __disable_irq();
-            next_controller_ = controllers_[auto_start ? ControllerType::CONTROLLER_TEST : ControllerType::CONTROLLER_IDEL];
-            next_state       = auto_start ? State::TEST : State::IDEL;
-            enable(auto_start != 0);
-            __set_PRIMASK(interrupt_mask);
         }
-    } else if (current_state == State::ERROR) {
-        // TODO:提示错误信息
-    } else if (current_state == State::FOC) {
-        // TODO:指示FOC正常运转
-    } else if (current_state == State::MIT) {
-        // TODO:指示MIT正常运转
-    } else if (current_state == State::IDEL) {
-        // 发送心跳包指示设备就绪
-    } else if (current_state == State::TEST) {
-        // TODO:电压开环测试状态
     }
 
-    Command ok_pack = {.cmd = 0x5A, .size = 0};
-    for (int i = 0; i < comm_manager_.comm_num(); i++) {
-        if (comm_manager_[i]->allow_send() == 0) {
-            comm_manager_.send_pack(&ok_pack, i);
+    if (core_error_ != 0U && state != State::ERROR) {
+        bsp::hardware::led.write(true);
+        (void)begin_transition(State::ERROR, controllers_[ControllerType::CONTROLLER_IDEL], false);
+        return false;
+    }
+
+    if (state != State::INIT && state != State::ERROR && !transition_pending_) {
+        State mode_request = State::INIT;
+        bool has_mode_request = false;
+        __disable_irq();
+        has_mode_request = mode_request_pending_;
+        if (has_mode_request) {
+            mode_request = requested_mode_;
+            mode_request_pending_ = false;
+        }
+        __set_PRIMASK(interrupt_mask);
+        if (has_mode_request) {
+            bool was_enabled = false;
+            __disable_irq();
+            was_enabled = enable_motor_;
+            __set_PRIMASK(interrupt_mask);
+            Controller* target = controllers_[mode_request == State::IDEL ? ControllerType::CONTROLLER_IDEL
+                                             : mode_request == State::TEST ? ControllerType::CONTROLLER_TEST
+                                                                           : ControllerType::CONTROLLER_FOC];
+            if (mode_request == State::TEST) {
+                static_cast<VOC*>(target)->load_config();
+            } else if (mode_request == State::FOC) {
+                static_cast<class FOC*>(target)->load_config();
+            }
+            if (!begin_transition(mode_request, target, was_enabled)) {
+                core_error_ = 0x22;
+                (void)begin_transition(State::ERROR, controllers_[ControllerType::CONTROLLER_IDEL], false);
+                return false;
+            }
+        } else if (power_request > 0 && (state == State::IDEL || state == State::TEST
+                                        || state == State::FOC || state == State::MIT)) {
+            (void)enable(true);
+        }
+    }
+
+    if (state == State::IDEL && !transition_pending_) {
+        Command ok_pack = {.cmd = 0x5A, .size = 0};
+        for (int i = 0; i < comm_manager_.comm_num(); ++i) {
+            if (comm_manager_[i]->allow_send() == 0) {
+                comm_manager_.send_pack(&ok_pack, i);
+            }
         }
     }
     slow_loop_cnt++;
-
-    state = next_state;               // 更新状态
-
     return true;
 }
 
