@@ -51,8 +51,7 @@ public:
         FOC,
         INIT,
         MOTOR_MEASURE,
-        MEASURE,
-        HALL_MEASURE,
+        ENCODER_MEASURE,
         ERROR,
         MIT
     };
@@ -61,8 +60,6 @@ private:
     bool on_command(Command* data);
     bool notify_error(uint8_t error);
     void stop_output();
-    bool begin_transition(State target_state, Controller* target_controller, bool enable_after);
-    bool begin_normal_mode_from_config();
 
     BSP::SVPWM& svpwm_;
     tools::MemoryPoll memory_poll_;
@@ -78,18 +75,8 @@ private:
     bool motor_is_ready_{false};
 
     int slow_loop_cnt{0};
-    //Controllers
     Controller* controllers_[ControllerType::CONTROLLER_NUM]{};
-    // 仅 slow_loop 写状态；控制器指针由 slow_loop 发布、fast_loop 在 PWM 边界确认。
-    State state{State::INIT};
-    State transition_state_{State::INIT};
-    bool transition_pending_{false};
-    bool transition_enable_{false};
-    // handle_event 写请求，slow_loop 取走；共享访问使用短暂中断屏蔽。
     State requested_mode_{State::INIT};
-    bool mode_request_pending_{false};
-    int8_t requested_enable_{-1};
-    bool clear_error_requested_{false};
-    //code
+    State current_mode_{State::INIT};
     uint8_t core_error_{0};
 };

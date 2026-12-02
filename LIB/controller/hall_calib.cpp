@@ -7,17 +7,34 @@ namespace {
 constexpr float kTwoPi = 6.2831853071795864769f;
 }
 
-HALLCalib::HALLCalib(Flash& flash, HALL& hall_encoder)
-    : Controller(flash), hall_(hall_encoder) {
-    result_.magic = HALL::kCalibrationMagic;
-    flash.read_value("foc/n", result_.pole_pairs);
+bool valid_hall_calibration(const HallCalibration& data) {
+    uint8_t seen = 0U;
+    for (unsigned i = 0; i < 6; ++i) {
+        const uint8_t state = data.states[i];
+        if (state < 1U || state > 6U || (seen & (1U << state)) != 0U ||
+            !std::isfinite(data.edges[i]) || data.edges[i] < 0.0f || data.edges[i] >= kTwoPi) {
+            return false;
+        }
+        seen |= static_cast<uint8_t>(1U << state);
+    }
+    for (unsigned i = 0; i < 6; ++i) {
+        const uint8_t difference = data.states[i] ^ data.states[(i + 1U) % 6U];
+        if (difference != 1U && difference != 2U && difference != 4U) {
+            return false;
+        }
+        const float span = std::fmod(data.edges[(i + 1U) % 6U] - data.edges[i] + kTwoPi, kTwoPi);
+        if (span < 0.3f || span > 1.8f) {
+            return false;
+        }
+    }
+    return true;
 }
 
+HALLCalib::HALLCalib(Flash& flash, HALL& hall_encoder)
+    : Controller(flash), hall_(hall_encoder) {}
+
 void HALLCalib::reset() {
-    const int32_t pole_pairs = result_.pole_pairs;
     result_ = {};
-    result_.magic = HALL::kCalibrationMagic;
-    result_.pole_pairs = pole_pairs;
     start_us_ = 0U;
     last_state_ = transitions_ = 0U;
     for (auto& sample : samples_) sample = 0U;
@@ -37,7 +54,7 @@ void HALLCalib::set_measure(const float& c1, const float& c2, const float& c3, c
 bool HALLCalib::get_output(float& v1, float& v2, float& v3) {
     v1 = v2 = v3 = 0.0f;
     if (complete_) return true;
-    if (!sample_valid_ || result_.pole_pairs == 0 || std::abs(result_.pole_pairs) > 64) {
+    if (!sample_valid_) {
         complete_ = true;
         return true;
     }
@@ -99,7 +116,7 @@ bool HALLCalib::get_output(float& v1, float& v2, float& v3) {
     return true;
 }
 
-bool HALLCalib::get_result(HALL::Calibration& calibration, bool& success) const {
+bool HALLCalib::get_result(HallCalibration& calibration, bool& success) const {
     const uint32_t mask = __get_PRIMASK();
     __disable_irq();
     const bool complete = complete_;
