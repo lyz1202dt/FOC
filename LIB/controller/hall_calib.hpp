@@ -1,12 +1,11 @@
 #pragma once
 
 #include "controller.hpp"
-#include "hall.hpp"
 #include "hall_calibration.hpp"
 
 class HALLCalib : public Controller {
 public:
-    HALLCalib(Flash& flash, HALL& hall_encoder);
+    explicit HALLCalib(Flash& flash);
     void reset() override;
     void set_measure(const float& c1, const float& c2, const float& c3, const float& vbus,
                      const float& rad, const bool& rad_is_trustable) override;
@@ -16,9 +15,9 @@ public:
 private:
     static constexpr uint32_t kAlignUs = 500000U;
     static constexpr uint32_t kSweepUs = 5000000U; // 2.5 electrical turns.
-    HALL& hall_;
     HallCalibration result_{};
     uint64_t start_us_{0};
+    uint8_t hall_state_{0};
     uint8_t last_state_{0};
     uint8_t transitions_{0};
     uint8_t samples_[6]{};

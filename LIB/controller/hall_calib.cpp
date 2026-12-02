@@ -30,12 +30,13 @@ bool valid_hall_calibration(const HallCalibration& data) {
     return true;
 }
 
-HALLCalib::HALLCalib(Flash& flash, HALL& hall_encoder)
-    : Controller(flash), hall_(hall_encoder) {}
+HALLCalib::HALLCalib(Flash& flash)
+    : Controller(flash) {}
 
 void HALLCalib::reset() {
     result_ = {};
     start_us_ = 0U;
+    hall_state_ = 0U;
     last_state_ = transitions_ = 0U;
     for (auto& sample : samples_) sample = 0U;
     sample_valid_ = started_ = have_state_ = complete_ = success_ = false;
@@ -43,12 +44,13 @@ void HALLCalib::reset() {
 
 void HALLCalib::set_measure(const float& c1, const float& c2, const float& c3, const float& vbus,
                             const float& rad, const bool& rad_is_trustable) {
-    (void)rad;
-    (void)rad_is_trustable;
-    sample_valid_ = std::isfinite(vbus) && vbus >= 6.0f &&
+    sample_valid_ = rad_is_trustable && std::isfinite(vbus) && vbus >= 6.0f &&
                     std::isfinite(c1) && std::fabs(c1) <= 10.0f &&
                     std::isfinite(c2) && std::fabs(c2) <= 10.0f &&
                     std::isfinite(c3) && std::fabs(c3) <= 10.0f;
+    if (sample_valid_) {
+        hall_state_ = static_cast<uint8_t>(rad);
+    }
 }
 
 bool HALLCalib::get_output(float& v1, float& v2, float& v3) {
@@ -77,7 +79,7 @@ bool HALLCalib::get_output(float& v1, float& v2, float& v3) {
         }
         phase = kTwoPi * (static_cast<float>(sweep_elapsed) / 2000000.0f);
         phase = std::fmod(phase, kTwoPi);
-        const uint8_t state = hall_.read_state();
+        const uint8_t state = hall_state_;
         if (!have_state_) {
             last_state_ = state;
             have_state_ = true;

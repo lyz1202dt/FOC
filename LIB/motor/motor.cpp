@@ -98,7 +98,7 @@ bool Motor::init() {
     controllers_[ControllerType::CONTROLLER_MOTOR_CALIB]   = new MotorCalib(flash_);
     controllers_[ControllerType::CONTROLLER_ENCODER_CALIB] = new EncoderCalib(flash_);
     if (hall_encoder_ != nullptr) {
-        controllers_[ControllerType::CONTROLLER_HALL_CALIB] = new HALLCalib(flash_, *hall_encoder_);
+        controllers_[ControllerType::CONTROLLER_HALL_CALIB] = new HALLCalib(flash_);
     }
     // INIT 先保持 IDEL 且关闭输出，由慢循环请求校准或目标控制器。
     controller_ = next_controller_ = controllers_[ControllerType::CONTROLLER_IDEL];
@@ -248,7 +248,19 @@ bool Motor::handle_event() {
     bool success = true;
     if (cmd == 0x01)                                      // 请求启动/停止功率输出
     {
-
+        if (command->size == 1U) {
+            const bool enable_output = command->data[0] != 0U;
+            success = enable(enable_output);
+            if (!success && enable_output && core_error_ == 0U) {
+                if (current_mode_ == State::MOTOR_MEASURE) {
+                    core_error_ = 0x22;
+                } else if (current_mode_ == State::ENCODER_MEASURE) {
+                    core_error_ = 0x23;
+                }
+            }
+        } else {
+            success = false;
+        }
     } else if (cmd == 0x02 || cmd == 0x03 || cmd == 0x04) // 只提交模式请求，由慢循环迁移
     {
         requested_mode_ = cmd == 0x02 ? State::IDEL : (cmd == 0x03 ? State::TEST : State::FOC);
@@ -262,13 +274,14 @@ bool Motor::handle_event() {
         pack->cmd                     = 0x16;
         pack->size                    = sizeof(MotorStatus);
         MotorStatus* payload          = (MotorStatus*)pack->data;
+        payload->current              = 0.0f;
         const uint32_t interrupt_mask = __get_PRIMASK();
         __disable_irq();
         controller_->controller_status(&(payload->current), sizeof(float));
         payload->position = last_rad_;
         payload->velocity = last_omega_;
         __set_PRIMASK(interrupt_mask);
-        payload->status = 0;                              // TODO:填写状态/错误码
+        payload->status = static_cast<uint32_t>(current_mode_) | (static_cast<uint32_t>(core_error_) << 8U);
 
 
         // 状态请求的结果同时发送
@@ -332,7 +345,7 @@ bool Motor::handle_event() {
         }
     } else if (cmd == 0x0A)           // 清除错误信息
     {
-
+        clear_error_requested_ = core_error_ != 0U;
     } else if (cmd == 0xFF)           // 驱动器错误
     {
 
@@ -342,41 +355,171 @@ bool Motor::handle_event() {
     return success;
 }
 
-// 状态、校准流程和功率使能只由本任务推进。
+// 状态和校准流程由本任务推进；功率输出请求投递给事件任务执行。
 bool Motor::slow_loop() {
-    if(current_mode_==INIT)
-    {
-        //TODO:首次进入则检查启动配置，检查使用的控制器，是否自动校准等等，然后选择切换到下一个控制器
-        //TODO:根据请求的状态，设置当前的状态
-    }
-    else if(current_mode_==IDEL)
-    {
-        //检查切出，并设置nest_controller
-    }
-    else if(current_mode_==FOC)
-    {
+    auto request_enable = [this](bool enable_output) {
+        uint8_t buffer[sizeof(Command) + 1U]{};
+        auto* request = reinterpret_cast<Command*>(buffer);
+        request->cmd = 0x01;
+        request->size = 1U;
+        request->data[0] = static_cast<uint8_t>(enable_output);
+        return on_command(request);
+    };
 
-        //检查切出，并设置nest_controller
+    
+    if (core_error_ != 0U && current_mode_ != State::ERROR) {
+        if (!request_enable(false)) {
+            return false;
+        }
+        next_controller_ = controllers_[ControllerType::CONTROLLER_IDEL];
+        current_mode_ = State::ERROR;
     }
-    else if(current_mode_==MIT)
-    {
 
-    }
-    else if(current_mode_==MOTOR_MEASURE)
-    {
+    if (current_mode_ == State::INIT) {
+        int32_t motor_calibrate = 0;
+        int32_t encoder_calibrate = 0;
+        flash_.read_value("setup/motor_calib", motor_calibrate);
+        flash_.read_value("setup/encoder_calib", encoder_calibrate);
 
+        if (motor_calibrate != 0) {
+            next_controller_ = controllers_[ControllerType::CONTROLLER_MOTOR_CALIB];
+            current_mode_ = State::MOTOR_MEASURE;
+            if (!request_enable(true)) {
+                core_error_ = 0x22;
+            }
+        } else if (encoder_calibrate != 0) {
+            next_controller_ = hall_encoder_ != nullptr
+                ? controllers_[ControllerType::CONTROLLER_HALL_CALIB]
+                : controllers_[ControllerType::CONTROLLER_ENCODER_CALIB];
+            current_mode_ = State::ENCODER_MEASURE;
+            if (!request_enable(true)) {
+                core_error_ = 0x23;
+            }
+        } else {
+            current_mode_ = State::IDEL;
+        }
+    } else if (current_mode_ == State::MOTOR_MEASURE) {
+        MotorCalib::Result result{};
+        auto* calibration = static_cast<MotorCalib*>(controllers_[ControllerType::CONTROLLER_MOTOR_CALIB]);
+        if (calibration->get_result(result)) {
+            if (!request_enable(false)) {
+                return false;
+            }
+            if (!result.success || !flash_.write_value("foc/phase_resistance", result.resistance)
+                || !flash_.write_value("foc/phase_inductance", result.inductance)
+                || !flash_.write_value("foc/pid/kp", result.kp)
+                || !flash_.write_value("foc/pid/ki", result.ki)) {
+                core_error_ = 0x22;
+            } else {
+                int32_t encoder_calibrate = 0;
+                flash_.read_value("setup/encoder_calib", encoder_calibrate);
+                if (encoder_calibrate != 0) {
+                    next_controller_ = hall_encoder_ != nullptr
+                        ? controllers_[ControllerType::CONTROLLER_HALL_CALIB]
+                        : controllers_[ControllerType::CONTROLLER_ENCODER_CALIB];
+                    current_mode_ = State::ENCODER_MEASURE;
+                    if (!request_enable(true)) {
+                        core_error_ = 0x23;
+                    }
+                } else {
+                    next_controller_ = controllers_[ControllerType::CONTROLLER_IDEL];
+                    current_mode_ = State::IDEL;
+                }
+            }
+        }
+    } else if (current_mode_ == State::ENCODER_MEASURE) {
+        bool complete = false;
+        bool saved = false;
+        if (hall_encoder_ != nullptr) {
+            HallCalibration result{};
+            bool success = false;
+            complete = static_cast<HALLCalib*>(controllers_[ControllerType::CONTROLLER_HALL_CALIB])->get_result(result, success);
+            if (complete) {
+                if (!request_enable(false)) {
+                    return false;
+                }
+                saved = success && flash_.write_value("hall/sector_map", result);
+            }
+        } else {
+            float offset = 0.0f;
+            complete = static_cast<EncoderCalib*>(controllers_[ControllerType::CONTROLLER_ENCODER_CALIB])->get_offset(offset);
+            if (complete) {
+                if (!request_enable(false)) {
+                    return false;
+                }
+                saved = flash_.write_value("foc/offset", offset);
+            }
+        }
+        if (complete) {
+            if (!saved) {
+                core_error_ = 0x23;
+            } else {
+                next_controller_ = controllers_[ControllerType::CONTROLLER_IDEL];
+                current_mode_ = State::IDEL;
+            }
+        }
+    } else if (current_mode_ == State::ERROR) {
+        if (clear_error_requested_) {
+            clear_error_requested_ = false;
+            if (driver_->is_ready()) {
+                core_error_ = 0U;
+                current_mode_ = State::IDEL;
+                requested_mode_ = State::IDEL;
+            }
+        }
     }
-    else if(current_mode_==ENCODER_MEASURE)
-    {
-        //检查切出，并设置next_controller
-    }
-    else if(current_mode_==ERROR)
-    {
 
+    if (current_mode_ == State::IDEL && requested_mode_ == State::INIT) {
+        int32_t auto_start = 0;
+        flash_.read_value("setup/auto", auto_start);
+        if (auto_start != 0 && !request_enable(true)) {
+            return false;
+        }
+        requested_mode_ = auto_start != 0 ? State::TEST : State::IDEL;
     }
-    else if(current_mode_==TEST)
-    {
 
+    if (core_error_ != 0U) {
+        if (current_mode_ != State::ERROR && !request_enable(false)) {
+            return false;
+        }
+        next_controller_ = controllers_[ControllerType::CONTROLLER_IDEL];
+        current_mode_ = State::ERROR;
+        slow_loop_cnt = 0;
+        return false;
+    }
+
+    if (current_mode_ == State::IDEL || current_mode_ == State::FOC
+        || current_mode_ == State::MIT || current_mode_ == State::TEST) {
+        if (requested_mode_ != State::INIT && requested_mode_ != current_mode_) {
+            if (requested_mode_ == State::IDEL) {
+                if (!request_enable(false)) {
+                    return false;
+                }
+                next_controller_ = controllers_[ControllerType::CONTROLLER_IDEL];
+            } else if (requested_mode_ == State::TEST) {
+                static_cast<VOC*>(controllers_[ControllerType::CONTROLLER_TEST])->load_config();
+                next_controller_ = controllers_[ControllerType::CONTROLLER_TEST];
+            } else if (requested_mode_ == State::FOC) {
+                static_cast<class FOC*>(controllers_[ControllerType::CONTROLLER_FOC])->load_config();
+                next_controller_ = controllers_[ControllerType::CONTROLLER_FOC];
+            } else if (requested_mode_ == State::MIT) {
+                static_cast<class MIT*>(controllers_[ControllerType::CONTROLLER_MIT])->load_config();
+                next_controller_ = controllers_[ControllerType::CONTROLLER_MIT];
+            }
+            current_mode_ = requested_mode_;
+        }
+
+        if (current_mode_ != State::IDEL) {
+            slow_loop_cnt = 0;
+        } else if (++slow_loop_cnt >= 200) {
+            slow_loop_cnt = 0;
+            Command heartbeat{.cmd = 0x5A, .size = 0};
+            for (int channel = 0; channel < comm_manager_.comm_num(); ++channel) {
+                if (comm_manager_[channel]->allow_send() == 0) {
+                    comm_manager_.send_pack(&heartbeat, channel);
+                }
+            }
+        }
     }
     return true;
 }

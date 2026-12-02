@@ -21,7 +21,7 @@ public:
     // 仅在首次调用 init() 前装配；组件由调用方持有，生命周期须覆盖 Motor。
     bool install_driver(Encoder* encoder, MotorDriver* driver, HALL* hall_encoder);
     bool init();  // 在线程上下文准备采样；功率输出关闭，随后由 INIT 状态执行上电流程。
-    bool enable(bool enable);  // 仅由 slow_loop 在任务上下文调用
+    bool enable(bool enable);  // 仅由 handle_event 在任务上下文调用
     bool fast_loop();  //在PWM更新中断中调用
     bool slow_loop();   //慢循环，维护状态更新，心跳保活包等
     bool handle_event();    //处理事件（在线程上下文阻塞等待命令）
@@ -78,5 +78,6 @@ private:
     Controller* controllers_[ControllerType::CONTROLLER_NUM]{};
     State requested_mode_{State::INIT};
     State current_mode_{State::INIT};
+    bool clear_error_requested_{false};
     uint8_t core_error_{0};
 };
