@@ -67,24 +67,22 @@ bool AS5047P::init() {
     }
 
     float angle = 0.0f;
+    float omega = 0.0f;
     for (unsigned attempt = 0U; attempt < 20U; ++attempt) {
-        if (get_value(angle, 2000U)) {
+        if (get_value(angle, omega)) {
             return true;
         }
         // Allow completion IRQs to fill the response pipeline before retrying.
         vTaskDelay(pdMS_TO_TICKS(1U));
-        if (Encoder::get_value(angle, 2000U)) {
+        if (Encoder::get_value(angle, omega)) {
             return true;
         }
     }
     return false;
 }
 
-bool AS5047P::get_value(float& value, uint32_t max_age_us, uint64_t* sample_time_us) {
-    const bool available = Encoder::get_value(value, max_age_us, sample_time_us);
-    if (!initialized_.load(std::memory_order_acquire)) {
-        return available;
-    }
+bool AS5047P::get_value(float& rad, float& omega, uint64_t* sample_time_us) {
+    const bool available = Encoder::get_value(rad, omega, sample_time_us);
     bool expected = false;
     if (!read_pending_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
         return available;

@@ -2,7 +2,6 @@
 config:
   components:
     encoder: ["int32",0] # 0: VirtualEncoder, 1: AS5600, 2: AS5047P, 3: HALL
-    estimater: ["int32",0]
     driver: ["int32",0]
   foc:
     n: ["int32",-7]

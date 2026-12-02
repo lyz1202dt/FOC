@@ -74,7 +74,8 @@ extern "C" void app_main(void* param) {
         while(1)
         {
             float rad = 0.0f;
-            if (encoder != nullptr && encoder->get_value(rad, 20000U)) {
+            float omega = 0.0f;
+            if (encoder != nullptr && encoder->get_value(rad, omega)) {
                 debug_rad = rad;
             }
             vTaskDelay(pdMS_TO_TICKS(1));

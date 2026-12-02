@@ -2,11 +2,11 @@
 #include "comm.hpp"
 #include "debug_comm.hpp"
 #include "encoder_calib.hpp"
-#include "estimater.hpp"
 #include "flash.hpp"
 #include "foc.hpp"
 #include "hall.hpp"
 #include "hall_calib.hpp"
+#include "hardware.hpp"
 #include "idel.hpp"
 #include "mit.hpp"
 #include "motor_calib.hpp"
@@ -28,16 +28,14 @@ bool Motor::enable(bool enable) {
     __disable_irq();
     enable_motor_ = false;
     bool success  = false;
-    if (driver_ != nullptr) {
-        if (enable && motor_is_ready_ && core_error_ == 0U) {
-            last_voltage_[0] = last_voltage_[1] = last_voltage_[2] = 0.0f;
-            enable_motor_                                          = driver_->enable_pwm(true);
-            success                                                = enable_motor_;
-        } else {
-            success = driver_->enable_pwm(false) && !enable;
-        }
+    if (enable && motor_is_ready_ && core_error_ == 0U) {
+        last_voltage_[0] = last_voltage_[1] = last_voltage_[2] = 0.0f;
+        enable_motor_ = driver_->enable_pwm(true);
+        success = enable_motor_;
+    } else {
+        success = driver_->enable_pwm(false) && !enable;
     }
-    if (!enable && controller_ != nullptr
+    if (!enable
         && (controller_ == controllers_[ControllerType::CONTROLLER_ENCODER_CALIB]
             || controller_ == controllers_[ControllerType::CONTROLLER_HALL_CALIB]
             || controller_ == controllers_[ControllerType::CONTROLLER_MOTOR_CALIB])) {
@@ -89,19 +87,6 @@ bool Motor::init() {
         return false;
     }
 
-    int estimater_type = 0;
-    flash_.read_value("components/estimater", estimater_type); // 加载配置指定的Estimater
-    switch (estimater_type) {                                  // 根据配置的编码器读取数据
-    case 0:                                                    // 默认估计器
-        estimater_ = new Estimater(flash_);
-        break;
-    default: estimater_ = nullptr;
-    }
-    if (estimater_ == nullptr) {                               // Estimater类构造失败，进入ERROR状态
-        core_error_ = 0x03;
-        return false;
-    }
-
     // 创建全部控制器
     controllers_[ControllerType::CONTROLLER_IDEL] = new class IDEL(flash_);
     controllers_[ControllerType::CONTROLLER_FOC]  = new class FOC(flash_);
@@ -115,12 +100,6 @@ bool Motor::init() {
     }
     // INIT 先保持 IDEL 且关闭输出，由慢循环请求校准或目标控制器。
     controller_ = next_controller_ = controllers_[ControllerType::CONTROLLER_IDEL];
-    next_estimater_                = estimater_;
-
-    if (controller_ == nullptr) {
-        core_error_ = 0x04;
-        return false;
-    }
 
     if (!encoder_->init()) {
         core_error_ = 0x05;
@@ -184,7 +163,7 @@ bool Motor::fast_loop() {
     }
 
     // 慢循环发布请求后，只在 PWM 周期边界更换控制器。故障时也要确认空闲控制器。
-    if (next_controller_ && next_controller_ != controller_) {
+    if (next_controller_ != controller_) {
         controller_ = next_controller_;
         controller_->reset();
     }
@@ -203,9 +182,6 @@ bool Motor::fast_loop() {
         return false;
     }
 
-    if (next_estimater_ && next_estimater_ != estimater_) {
-        estimater_ = next_estimater_;
-    }
     float dcbus_vol;
     float current[3];
     float voltage[3]{last_voltage_[0], last_voltage_[1], last_voltage_[2]};
@@ -220,17 +196,13 @@ bool Motor::fast_loop() {
     jscope_bus_voltage     = dcbus_vol;
     /**Debug*/
 
-    float encoder_rad            = 0.0f;
-    uint64_t encoder_sample_us   = 0U;
-    const bool encoder_available = encoder_->get_value(encoder_rad, 2000U, &encoder_sample_us);
-    estimater_->set_raw_rad(encoder_rad, encoder_available, encoder_sample_us);
-    estimater_->set_raw_vol(dcbus_vol, voltage[0], voltage[1], voltage[2]);
-    estimater_->set_raw_cur(current[0], current[1], current[2]);
-
-    float estimatered_rad   = 0.0f;
-    float estimatered_omega = 0.0f;
-    bool success            = estimater_->update();
-    success                 = estimater_->get_value(estimatered_rad, estimatered_omega) && success;
+    float encoder_rad = 0.0f;
+    float encoder_omega = 0.0f;
+    const bool encoder_available = encoder_->has_sensor() && encoder_->get_value(encoder_rad, encoder_omega);
+    if (encoder_available) {
+        last_rad_ = encoder_rad;
+        last_omega_ = encoder_omega;
+    }
 
     if (!enable_motor_)                                        // 未使能电机，正常退出，不执行控制
     {
@@ -310,7 +282,8 @@ bool Motor::handle_event() {
         const uint32_t interrupt_mask = __get_PRIMASK();
         __disable_irq();
         controller_->controller_status(&(payload->current), sizeof(float));
-        estimater_->get_value(payload->position, payload->velocity);
+        payload->position = last_rad_;
+        payload->velocity = last_omega_;
         __set_PRIMASK(interrupt_mask);
         payload->status = 0;                                   // TODO:填写状态/错误码
 
@@ -384,9 +357,7 @@ bool Motor::handle_event() {
     {
         // 在任务上下文且恢复中断后发起 SPI 传输，完成回调依赖中断。
         // 状态迁移由 slow_loop 读取 ISR 锁存的 core_error_ 后执行。
-        if (driver_ != nullptr) {
-            driver_->update_error();
-        }
+        driver_->update_error();
     }
     memory_poll_.release_blob(command);
     return success;
@@ -394,7 +365,7 @@ bool Motor::handle_event() {
 
 // 只由慢循环任务调用。先关输出，再发布目标；ISR 确认后才允许重新使能。
 bool Motor::begin_transition(State target_state, Controller* target_controller, bool enable_after) {
-    if (target_controller == nullptr || !enable(false)) {
+    if (!enable(false)) {
         return false;
     }
     transition_state_ = target_state;
@@ -482,7 +453,7 @@ bool Motor::slow_loop() {
         } else {
             int32_t encoder_calibrate = 1;
             flash_.read_value("setup/encoder_calib", encoder_calibrate);
-            if (encoder_calibrate != 0) {
+            if (encoder_calibrate != 0 && encoder_->has_sensor()) {
                 if (!begin_transition(hall_encoder_ != nullptr ? State::HALL_MEASURE : State::MEASURE,
                                       controllers_[hall_encoder_ != nullptr ? ControllerType::CONTROLLER_HALL_CALIB
                                                                             : ControllerType::CONTROLLER_ENCODER_CALIB], true)) {
@@ -505,7 +476,7 @@ bool Motor::slow_loop() {
             } else {
                 int32_t encoder_calibrate = 1;
                 flash_.read_value("setup/encoder_calib", encoder_calibrate);
-                if (encoder_calibrate != 0) {
+                if (encoder_calibrate != 0 && encoder_->has_sensor()) {
                     if (!begin_transition(hall_encoder_ != nullptr ? State::HALL_MEASURE : State::MEASURE,
                                           controllers_[hall_encoder_ != nullptr ? ControllerType::CONTROLLER_HALL_CALIB
                                                                                 : ControllerType::CONTROLLER_ENCODER_CALIB], true)) {

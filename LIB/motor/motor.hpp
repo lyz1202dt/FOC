@@ -3,7 +3,6 @@
 #include "encoder.hpp"
 #include "controller.hpp"
 #include "driver.hpp"
-#include "estimater.hpp"
 #include "flash.hpp"
 #include "queue.h"
 #include "timers.h"
@@ -32,10 +31,8 @@ public:
     Encoder* encoder_{nullptr};         //编码器控制器，获取编码器数据
     MotorDriver* driver_{nullptr};      //电机驱动器，获取电流，输出电压
     Controller* controller_{nullptr};   //FOC控制器，输入电流和编码器状态，输出电压
-    Estimater* estimater_{nullptr};     //状态估计器，融合传感器与电压/电流供控制使用
 
     Controller* next_controller_{nullptr};   //FOC控制器，输入电流和编码器状态，输出电压
-    Estimater* next_estimater_{nullptr};     //状态估计器，融合传感器与电压/电流供控制使用
 
     enum ControllerType{
         CONTROLLER_IDEL,                //空闲模式
@@ -75,6 +72,8 @@ private:
     TimerHandle_t auto_send_timer_{nullptr};
 
     float last_voltage_[3]{0.0f, 0.0f, 0.0f};
+    float last_rad_{0.0f};
+    float last_omega_{0.0f};
     bool enable_motor_{false};
     bool motor_is_ready_{false};
 

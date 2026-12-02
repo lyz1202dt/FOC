@@ -19,9 +19,7 @@ void MIT::load_config() {
     if (!std::isfinite(kp) || !std::isfinite(kd) || kp < 0.0f || kd < 0.0f || max_r <= 0) {
         return;
     }
-    if (foc_ != nullptr) {
-        foc_->load_config();
-    }
+    foc_->load_config();
     const uint32_t interrupt_mask = __get_PRIMASK();
     __disable_irq();
     reference_.kp = kp;
@@ -34,17 +32,15 @@ void MIT::reset() {
     position_ = velocity_ = previous_rad_ = 0.0f;
     previous_us_ = 0U;
     has_sample_ = sample_valid_ = false;
-    if (foc_ != nullptr) {
-        foc_->reset();
-        float current = 0.0f;
-        foc_->controller_reference(&current, sizeof(current));
-    }
+    foc_->reset();
+    float current = 0.0f;
+    foc_->controller_reference(&current, sizeof(current));
 }
 
 void MIT::set_measure(
     const float& c1, const float& c2, const float& c3, const float& vbus, const float& rad,
     const bool& rad_is_trustable) {
-    sample_valid_ = foc_ != nullptr && rad_is_trustable && std::isfinite(rad)
+    sample_valid_ = rad_is_trustable && std::isfinite(rad)
                     && std::isfinite(c1) && std::isfinite(c2) && std::isfinite(c3)
                     && std::isfinite(vbus) && vbus > 0.0f;
     if (!sample_valid_) {
@@ -102,7 +98,7 @@ void MIT::controller_reference(void* ref, size_t size) {
 }
 
 void MIT::controller_status(void* ref, size_t size) {
-    if (foc_ != nullptr && ref != nullptr && size == sizeof(float)) {
+    if (ref != nullptr && size == sizeof(float)) {
         foc_->controller_status(ref, size);
     }
 }

@@ -79,8 +79,7 @@ bool HALL::enable() {
     return true;
 }
 
-bool HALL::get_value(float& value, uint32_t max_age_us, uint64_t* sample_time_us) {
-    (void)max_age_us; // GPIO is sampled synchronously on every call.
+bool HALL::get_value(float& rad, float& omega, uint64_t* sample_time_us) {
     const uint32_t now = static_cast<uint32_t>(BSP::get_time_us());
     if (sample_time_us != nullptr) {
         *sample_time_us = now;
@@ -140,7 +139,8 @@ bool HALL::get_value(float& value, uint32_t max_age_us, uint64_t* sample_time_us
     const float span = std::fmod(calibration_.edges[(index + 1) % 6] - start + kTwoPi, kTwoPi);
     const float relative = std::fmod(start - calibration_.edges[0] + kTwoPi, kTwoPi);
     const float electrical = calibration_.edges[0] + relative + fraction * span;
-    value = (electrical + static_cast<float>(turns_) * kTwoPi) /
+    rad = (electrical + static_cast<float>(turns_) * kTwoPi) /
             static_cast<float>(calibration_.pole_pairs);
-    return std::isfinite(value);
+    omega = velocity_ * (kTwoPi / (6.0f * static_cast<float>(calibration_.pole_pairs)));
+    return std::isfinite(rad);
 }

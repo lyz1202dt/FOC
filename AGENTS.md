@@ -12,6 +12,7 @@
 - 总线 `init()` 必须在任务上下文、首次传输前执行；Flash 操作仅限任务上下文。
 - `Motor::handle_event()` ，只能是函数最从队列开始死等消息，消息一定接收成功，成功后下面开始分支判断。如果需要触发执行，在 `Motor::slow_loop` 中各自状态机中手动触发。
 - 避免添加大量的短小的类成员函数，除非一个同类长逻辑在多处被使用。
+- 绝对禁止防御性编程，也就是对于一些在初始化过程中已经判空的指针再在执行流程中重复判空
 ## 2. 构建
 
 - 构建依赖：CMake ≥ 3.22、Ninja、`arm-none-eabi-` GCC 工具链（加入 `PATH`）、Python3 及 PyYAML；配置阶段会检查 `import yaml`。预设使用 `cmake/gcc-arm-none-eabi.cmake`，Debug 为 `-Og -g3`，Release 为 `-Os -g0`。

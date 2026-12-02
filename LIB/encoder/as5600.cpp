@@ -81,24 +81,22 @@ bool AS5600::init() {
     }
 
     float angle = 0.0f;
+    float omega = 0.0f;
     for (unsigned attempt = 0U; attempt < 20U; ++attempt) {
-        if (get_value(angle, 2000U)) {
+        if (get_value(angle, omega)) {
             return true;
         }
         // Yield so the asynchronous read and recovery task can complete.
         vTaskDelay(pdMS_TO_TICKS(1U));
-        if (Encoder::get_value(angle, 2000U)) {
+        if (Encoder::get_value(angle, omega)) {
             return true;
         }
     }
     return false;
 }
 
-bool AS5600::get_value(float& value, uint32_t max_age_us, uint64_t* sample_time_us) {
-    const bool available = Encoder::get_value(value, max_age_us, sample_time_us);
-    if (recovery_task_ == nullptr) {
-        return available;
-    }
+bool AS5600::get_value(float& rad, float& omega, uint64_t* sample_time_us) {
+    const bool available = Encoder::get_value(rad, omega, sample_time_us);
     // Serialize the deadline check with the completion ISR and recovery task.
     const uint32_t interrupt_mask = __get_PRIMASK();
     __disable_irq();

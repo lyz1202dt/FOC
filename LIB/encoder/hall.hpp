@@ -17,7 +17,7 @@ public:
 
     HALL(Flash& flash, bsp::GpioPin& pa, bsp::GpioPin& pb, bsp::GpioPin& pc);
     bool init() override;
-    bool get_value(float& value, uint32_t max_age_us, uint64_t* sample_time_us = nullptr) override;
+    bool get_value(float& rad, float& omega, uint64_t* sample_time_us = nullptr) override;
     uint8_t read_state() const;
     bool set_calibration(const Calibration& calibration); // Task context; stores calibration in RAM Flash journal.
     bool enable();                            // Task context; publishes saved calibration to the ISR.
