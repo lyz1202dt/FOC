@@ -4,13 +4,29 @@ config:
     encoder: ["int32",0] # 0: VirtualEncoder, 1: AS5600, 2: AS5047P, 3: HALL
     driver: ["int32",0]
   foc:
-    n: ["int32",-7]
+    n: ["int32",7]
     offset: ["float32",0.0]
     pid:
       kp: ["float32",0.0]
       ki: ["float32",0.1]
       kd: ["float32",50.0]
       limit: ["float32",100.0]
+  hall:
+    # 正向电角度的示例映射；实际相序和边界角由霍尔校准结果覆盖。
+    states:
+      "0": ["uint32",1]
+      "1": ["uint32",3]
+      "2": ["uint32",2]
+      "3": ["uint32",6]
+      "4": ["uint32",4]
+      "5": ["uint32",5]
+    edges:
+      "0": ["float32",0.0]
+      "1": ["float32",1.0471975512]
+      "2": ["float32",2.0943951024]
+      "3": ["float32",3.1415926536]
+      "4": ["float32",4.1887902048]
+      "5": ["float32",5.2359877560]
   mit:
     max_r: ["int32",4]
     kp: ["float32",0.0]

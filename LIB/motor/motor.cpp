@@ -2,9 +2,9 @@
 #include "comm.hpp"
 #include "debug_comm.hpp"
 #include "encoder_calib.hpp"
+#include "motor_parameter_calib.hpp"
 #include "flash.hpp"
 #include "foc.hpp"
-#include "hall.hpp"
 #include "hall_calib.hpp"
 #include "hall_foc.hpp"
 #include "hardware.hpp"
@@ -38,7 +38,6 @@ bool Motor::enable(bool enable) {
     }
     if (!enable
         && (controller_ == controllers_[ControllerType::CONTROLLER_ENCODER_CALIB]
-            || controller_ == controllers_[ControllerType::CONTROLLER_HALL_CALIB]
             || controller_ == controllers_[ControllerType::CONTROLLER_MOTOR_CALIB])) {
         controller_->reset();
     }
@@ -46,13 +45,12 @@ bool Motor::enable(bool enable) {
     return success;
 }
 
-bool Motor::install_driver(Encoder* encoder, MotorDriver* driver, HALL* hall_encoder) {
-    if (init_started_ || encoder == nullptr || driver == nullptr || (hall_encoder != nullptr && hall_encoder != encoder)) {
+bool Motor::install_driver(Encoder* encoder, MotorDriver* driver) {
+    if (init_started_ || encoder == nullptr || driver == nullptr) {
         return false;
     }
-    encoder_      = encoder;
-    driver_       = driver;
-    hall_encoder_ = hall_encoder;
+    encoder_ = encoder;
+    driver_ = driver;
     return true;
 }
 
@@ -89,17 +87,16 @@ bool Motor::init() {
     }
 
     // 创建全部控制器
+    const bool use_hall = encoder_->type() == Encoder::Type::HALL;
     controllers_[ControllerType::CONTROLLER_IDEL] = new class IDEL(flash_);
-    controllers_[ControllerType::CONTROLLER_FOC] =
-        hall_encoder_ != nullptr ? static_cast<class FOC*>(new HALLFOC(flash_)) : new class FOC(flash_);
+    controllers_[ControllerType::CONTROLLER_FOC] = use_hall
+        ? static_cast<class FOC*>(new HALLFOC(flash_)) : new class FOC(flash_);
     controllers_[ControllerType::CONTROLLER_MIT] =
         new class MIT(flash_, static_cast<class FOC*>(controllers_[ControllerType::CONTROLLER_FOC]));
     controllers_[ControllerType::CONTROLLER_TEST]          = new class VOC(flash_);
-    controllers_[ControllerType::CONTROLLER_MOTOR_CALIB]   = new MotorCalib(flash_);
-    controllers_[ControllerType::CONTROLLER_ENCODER_CALIB] = new EncoderCalib(flash_);
-    if (hall_encoder_ != nullptr) {
-        controllers_[ControllerType::CONTROLLER_HALL_CALIB] = new HALLCalib(flash_);
-    }
+    controllers_[ControllerType::CONTROLLER_MOTOR_CALIB]   = new MotorParameterCalib(flash_);
+    controllers_[ControllerType::CONTROLLER_ENCODER_CALIB] = use_hall
+        ? static_cast<Calib*>(new HALLCalib(flash_)) : new EncoderCalib(flash_);
     // INIT 先保持 IDEL 且关闭输出，由慢循环请求校准或目标控制器。
     controller_ = next_controller_ = controllers_[ControllerType::CONTROLLER_IDEL];
 
@@ -231,7 +228,6 @@ bool Motor::fast_loop() {
 
 void Motor::stop_output() {
     if (controller_ == controllers_[ControllerType::CONTROLLER_ENCODER_CALIB]
-        || controller_ == controllers_[ControllerType::CONTROLLER_HALL_CALIB]
         || controller_ == controllers_[ControllerType::CONTROLLER_MOTOR_CALIB]) {
         controller_->reset();
     }
@@ -366,7 +362,7 @@ bool Motor::slow_loop() {
         return on_command(request);
     };
 
-    
+
     if (core_error_ != 0U && current_mode_ != State::ERROR) {
         if (!request_enable(false)) {
             return false;
@@ -388,9 +384,7 @@ bool Motor::slow_loop() {
                 core_error_ = 0x22;
             }
         } else if (encoder_calibrate != 0) {
-            next_controller_ = hall_encoder_ != nullptr
-                ? controllers_[ControllerType::CONTROLLER_HALL_CALIB]
-                : controllers_[ControllerType::CONTROLLER_ENCODER_CALIB];
+            next_controller_ = controllers_[ControllerType::CONTROLLER_ENCODER_CALIB];
             current_mode_ = State::ENCODER_MEASURE;
             if (!request_enable(true)) {
                 core_error_ = 0x23;
@@ -398,25 +392,21 @@ bool Motor::slow_loop() {
         } else {
             current_mode_ = State::IDEL;
         }
-    } else if (current_mode_ == State::MOTOR_MEASURE) {
-        MotorCalib::Result result{};
-        auto* calibration = static_cast<MotorCalib*>(controllers_[ControllerType::CONTROLLER_MOTOR_CALIB]);
-        if (calibration->get_result(result)) {
+    } else if (current_mode_ == State::MOTOR_MEASURE || current_mode_ == State::ENCODER_MEASURE) {
+        const bool motor_measure = current_mode_ == State::MOTOR_MEASURE;
+        auto* calibration = static_cast<Calib*>(controllers_[motor_measure
+            ? ControllerType::CONTROLLER_MOTOR_CALIB : ControllerType::CONTROLLER_ENCODER_CALIB]);
+        if (calibration->take_result()) {
             if (!request_enable(false)) {
                 return false;
             }
-            if (!result.success || !flash_.write_value("foc/phase_resistance", result.resistance)
-                || !flash_.write_value("foc/phase_inductance", result.inductance)
-                || !flash_.write_value("foc/pid/kp", result.kp)
-                || !flash_.write_value("foc/pid/ki", result.ki)) {
-                core_error_ = 0x22;
-            } else {
+            if (!calibration->save_result()) {
+                core_error_ = motor_measure ? 0x22 : 0x23;
+            } else if (motor_measure) {
                 int32_t encoder_calibrate = 0;
                 flash_.read_value("setup/encoder_calib", encoder_calibrate);
                 if (encoder_calibrate != 0) {
-                    next_controller_ = hall_encoder_ != nullptr
-                        ? controllers_[ControllerType::CONTROLLER_HALL_CALIB]
-                        : controllers_[ControllerType::CONTROLLER_ENCODER_CALIB];
+                    next_controller_ = controllers_[ControllerType::CONTROLLER_ENCODER_CALIB];
                     current_mode_ = State::ENCODER_MEASURE;
                     if (!request_enable(true)) {
                         core_error_ = 0x23;
@@ -425,34 +415,6 @@ bool Motor::slow_loop() {
                     next_controller_ = controllers_[ControllerType::CONTROLLER_IDEL];
                     current_mode_ = State::IDEL;
                 }
-            }
-        }
-    } else if (current_mode_ == State::ENCODER_MEASURE) {
-        bool complete = false;
-        bool saved = false;
-        if (hall_encoder_ != nullptr) {
-            HallCalibration result{};
-            bool success = false;
-            complete = static_cast<HALLCalib*>(controllers_[ControllerType::CONTROLLER_HALL_CALIB])->get_result(result, success);
-            if (complete) {
-                if (!request_enable(false)) {
-                    return false;
-                }
-                saved = success && flash_.write_value("hall/sector_map", result);
-            }
-        } else {
-            float offset = 0.0f;
-            complete = static_cast<EncoderCalib*>(controllers_[ControllerType::CONTROLLER_ENCODER_CALIB])->get_offset(offset);
-            if (complete) {
-                if (!request_enable(false)) {
-                    return false;
-                }
-                saved = flash_.write_value("foc/offset", offset);
-            }
-        }
-        if (complete) {
-            if (!saved) {
-                core_error_ = 0x23;
             } else {
                 next_controller_ = controllers_[ControllerType::CONTROLLER_IDEL];
                 current_mode_ = State::IDEL;

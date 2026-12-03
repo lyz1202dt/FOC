@@ -31,7 +31,7 @@ bool valid_hall_calibration(const HallCalibration& data) {
 }
 
 HALLCalib::HALLCalib(Flash& flash)
-    : Controller(flash) {}
+    : Calib(flash) {}
 
 void HALLCalib::reset() {
     result_ = {};
@@ -118,14 +118,27 @@ bool HALLCalib::get_output(float& v1, float& v2, float& v3) {
     return true;
 }
 
-bool HALLCalib::get_result(HallCalibration& calibration, bool& success) const {
+bool HALLCalib::take_result() {
     const uint32_t mask = __get_PRIMASK();
     __disable_irq();
     const bool complete = complete_;
     if (complete) {
-        calibration = result_;
-        success = success_;
+        saved_result_ = result_;
+        saved_success_ = success_;
     }
     __set_PRIMASK(mask);
     return complete;
+}
+
+bool HALLCalib::save_result() {
+    if (!saved_success_ || !valid_hall_calibration(saved_result_)) {
+        return false;
+    }
+    for (unsigned i = 0; i < 6; ++i) {
+        if (!flash.write_value(kHallStateKeys[i], static_cast<uint32_t>(saved_result_.states[i]))
+            || !flash.write_value(kHallEdgeKeys[i], saved_result_.edges[i])) {
+            return false;
+        }
+    }
+    return true;
 }

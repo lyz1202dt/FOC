@@ -5,10 +5,13 @@
 
 class Encoder {
 public:
+    enum class Type { STANDARD, HALL };
+
     explicit Encoder(Flash &flash);
     virtual ~Encoder();
     virtual bool init();                         //启动编码器采样
     virtual bool has_sensor() const { return true; }
+    virtual Type type() const { return Type::STANDARD; }
     virtual bool get_value(float& rad, float& omega, uint64_t* sample_time_us = nullptr);
     uint32_t error_;
 protected:

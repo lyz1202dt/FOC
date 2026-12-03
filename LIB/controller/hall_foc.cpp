@@ -13,7 +13,14 @@ HALLFOC::HALLFOC(Flash& flash) : FOC(flash) {
 void HALLFOC::load_config() {
     FOC::load_config();
     HallCalibration calibration{};
-    const bool loaded = flash.read_value("hall/sector_map", calibration) && valid_hall_calibration(calibration);
+    bool loaded = true;
+    for (unsigned i = 0; i < 6 && loaded; ++i) {
+        uint32_t state = 0U;
+        loaded = flash.read_value(kHallStateKeys[i], state) && state >= 1U && state <= 6U
+            && flash.read_value(kHallEdgeKeys[i], calibration.edges[i]);
+        calibration.states[i] = static_cast<uint8_t>(state);
+    }
+    loaded = loaded && valid_hall_calibration(calibration);
     const uint32_t mask = __get_PRIMASK();
     __disable_irq();
     if (loaded) {

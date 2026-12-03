@@ -3,7 +3,7 @@
 #include <cmath>
 
 EncoderCalib::EncoderCalib(Flash& flash)
-    : Controller(flash) {
+    : MotorCalib(flash) {
 }
 
 void EncoderCalib::reset() {
@@ -49,13 +49,17 @@ bool EncoderCalib::get_output(float& v1, float& v2, float& v3) {
     return true;
 }
 
-bool EncoderCalib::get_offset(float& offset) const {
+bool EncoderCalib::take_result() {
     const uint32_t interrupt_mask = __get_PRIMASK();
     __disable_irq();
     const bool complete = complete_;
     if (complete) {
-        offset = offset_;
+        saved_offset_ = offset_;
     }
     __set_PRIMASK(interrupt_mask);
     return complete;
+}
+
+bool EncoderCalib::save_result() {
+    return flash.write_value("foc/offset", saved_offset_);
 }

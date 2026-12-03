@@ -11,15 +11,13 @@
 #include "memorypoll.hpp"
 #include "svpwm.hpp"
 
-class HALL;
-
 class Motor{
 public:
     // 注入组件由调用方持有，生命周期须覆盖 Motor 及其定时器回调。
     Motor(Flash& flash, CommManager& comm_manager, BSP::SVPWM& svpwm);
 
     // 仅在首次调用 init() 前装配；组件由调用方持有，生命周期须覆盖 Motor。
-    bool install_driver(Encoder* encoder, MotorDriver* driver, HALL* hall_encoder);
+    bool install_driver(Encoder* encoder, MotorDriver* driver);
     bool init();  // 在线程上下文准备采样；功率输出关闭，随后由 INIT 状态执行上电流程。
     bool enable(bool enable);  // 仅由 handle_event 在任务上下文调用
     bool fast_loop();  //在PWM更新中断中调用
@@ -39,7 +37,6 @@ public:
         CONTROLLER_FOC,                 //FOC运行模式
         CONTROLLER_MOTOR_CALIB,         //电机校准模式
         CONTROLLER_ENCODER_CALIB,       //编码器校准模式
-        CONTROLLER_HALL_CALIB,          //霍尔编码器校准模式
         CONTROLLER_TEST,                //测试控制器
         CONTROLLER_MIT,                 //MIT阻抗控制模式
         CONTROLLER_NUM
@@ -63,7 +60,6 @@ private:
 
     BSP::SVPWM& svpwm_;
     tools::MemoryPoll memory_poll_;
-    HALL* hall_encoder_{nullptr};
     bool init_started_{false};
     QueueHandle_t event_queue_{nullptr};
     TimerHandle_t auto_send_timer_{nullptr};

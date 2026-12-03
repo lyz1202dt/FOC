@@ -1,11 +1,11 @@
-#include "motor_calib.hpp"
+#include "motor_parameter_calib.hpp"
 
 #include "hardware.hpp"
 #include <cmath>
 
-MotorCalib::MotorCalib(Flash& flash) : Controller(flash) {}
+MotorParameterCalib::MotorParameterCalib(Flash& flash) : Calib(flash) {}
 
-void MotorCalib::reset() {
+void MotorParameterCalib::reset() {
     stage_ = Stage::Resistance;
     result_ = {};
     stage_start_us_ = last_sample_us_ = 0U;
@@ -16,7 +16,7 @@ void MotorCalib::reset() {
     started_ = sample_valid_ = false;
 }
 
-void MotorCalib::set_measure(const float& c1, const float& c2, const float& c3, const float& vbus,
+void MotorParameterCalib::set_measure(const float& c1, const float& c2, const float& c3, const float& vbus,
                              const float& rad, const bool& rad_is_trustable) {
     current_ = c1; // 零电角度时 Ialpha = Ia，电压矢量为 (V, -V/2, -V/2)。
     vbus_ = vbus;
@@ -25,7 +25,7 @@ void MotorCalib::set_measure(const float& c1, const float& c2, const float& c3, 
                     std::fabs(c2) <= 10.0f && std::fabs(c3) <= 10.0f;
 }
 
-bool MotorCalib::get_output(float& v1, float& v2, float& v3) {
+bool MotorParameterCalib::get_output(float& v1, float& v2, float& v3) {
     v1 = v2 = v3 = 0.0f;
     if (stage_ == Stage::Complete) {
         return true;
@@ -94,13 +94,21 @@ bool MotorCalib::get_output(float& v1, float& v2, float& v3) {
     return true;
 }
 
-bool MotorCalib::get_result(Result& result) const {
+bool MotorParameterCalib::take_result() {
     const uint32_t interrupt_mask = __get_PRIMASK();
     __disable_irq();
     const bool complete = stage_ == Stage::Complete;
     if (complete) {
-        result = result_;
+        saved_result_ = result_;
     }
     __set_PRIMASK(interrupt_mask);
     return complete;
+}
+
+bool MotorParameterCalib::save_result() {
+    return saved_result_.success
+        && flash.write_value("foc/phase_resistance", saved_result_.resistance)
+        && flash.write_value("foc/phase_inductance", saved_result_.inductance)
+        && flash.write_value("foc/pid/kp", saved_result_.kp)
+        && flash.write_value("foc/pid/ki", saved_result_.ki);
 }

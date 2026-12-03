@@ -63,4 +63,6 @@
 - `LIB/controller/`：`Controller` 接口；`IDEL` 零电压、`VOC` 电压开环测试、`FOC` 电流控制器。
 - `LIB/estimater/estimater.hpp`：估计器接口及默认角度透传实现。
 - `LIB/encoder/`：编码器基类、AS5600、AS5047P 及 ABI/Hall 实现。
+- 编码器与控制器在 `Motor::init()` 按编码器类型配对一次：Hall 输出原始引脚状态，须配 `HALLFOC` 和 `HALLCalib`；其他编码器配 `FOC` 和 `EncoderCalib`。运行流程不重复检查配对。
+- `MotorCalib` 是校准控制器基类；电机参数、普通编码器和 Hall 校准器统一通过 `take_result()` 锁存结果，并由慢循环调用 `save_result()` 在任务上下文写入 Flash。
 - `LIB/tools/`：Flash 键值存储、固定块内存池 `MemoryPoll`、环形缓冲区、测量缓存、PID、SVPWM。
