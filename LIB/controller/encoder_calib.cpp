@@ -3,7 +3,7 @@
 #include <cmath>
 
 EncoderCalib::EncoderCalib(Flash& flash)
-    : MotorCalib(flash) {
+    : Calib(flash) {
 }
 
 void EncoderCalib::reset() {
@@ -61,5 +61,5 @@ bool EncoderCalib::take_result() {
 }
 
 bool EncoderCalib::save_result() {
-    return flash.write_value("foc/offset", saved_offset_);
+    return flash.write_value("foc/offset", saved_offset_) && flash.fresh();
 }

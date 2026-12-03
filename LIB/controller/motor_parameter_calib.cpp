@@ -110,5 +110,6 @@ bool MotorParameterCalib::save_result() {
         && flash.write_value("foc/phase_resistance", saved_result_.resistance)
         && flash.write_value("foc/phase_inductance", saved_result_.inductance)
         && flash.write_value("foc/pid/kp", saved_result_.kp)
-        && flash.write_value("foc/pid/ki", saved_result_.ki);
+        && flash.write_value("foc/pid/ki", saved_result_.ki)
+        && flash.fresh();
 }

@@ -140,5 +140,5 @@ bool HALLCalib::save_result() {
             return false;
         }
     }
-    return true;
+    return flash.fresh();
 }

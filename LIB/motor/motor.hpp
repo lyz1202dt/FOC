@@ -6,6 +6,7 @@
 #include "flash.hpp"
 #include "queue.h"
 #include "timers.h"
+#include <atomic>
 #include <cstdint>
 #include "comm.hpp"
 #include "memorypoll.hpp"
@@ -19,7 +20,7 @@ public:
     // 仅在首次调用 init() 前装配；组件由调用方持有，生命周期须覆盖 Motor。
     bool install_driver(Encoder* encoder, MotorDriver* driver);
     bool init();  // 在线程上下文准备采样；功率输出关闭，随后由 INIT 状态执行上电流程。
-    bool enable(bool enable);  // 仅由 handle_event 在任务上下文调用
+    bool enable(bool enable);  // 仅在任务上下文调用
     bool fast_loop();  //在PWM更新中断中调用
     bool slow_loop();   //慢循环，维护状态更新，心跳保活包等
     bool handle_event();    //处理事件（在线程上下文阻塞等待命令）
@@ -30,7 +31,7 @@ public:
     MotorDriver* driver_{nullptr};      //电机驱动器，获取电流，输出电压
     Controller* controller_{nullptr};   //FOC控制器，输入电流和编码器状态，输出电压
 
-    Controller* next_controller_{nullptr};   //FOC控制器，输入电流和编码器状态，输出电压
+    std::atomic<Controller*> next_controller_{nullptr};   // 在任务中提交，PWM 周期边界切换
 
     enum ControllerType{
         CONTROLLER_IDEL,                //空闲模式
@@ -72,8 +73,7 @@ private:
 
     int slow_loop_cnt{0};
     Controller* controllers_[ControllerType::CONTROLLER_NUM]{};
-    State requested_mode_{State::INIT};
-    State current_mode_{State::INIT};
-    bool clear_error_requested_{false};
-    uint8_t core_error_{0};
+    std::atomic<State> requested_mode_{State::IDEL};
+    std::atomic<State> current_mode_{State::INIT};
+    std::atomic<uint8_t> core_error_{0};
 };
