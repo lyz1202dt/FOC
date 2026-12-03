@@ -1,7 +1,6 @@
 #pragma once
 
 #include "calib.hpp"
-#include "hall_calibration.hpp"
 
 class HALLCalib : public Calib {
 public:
@@ -15,18 +14,8 @@ public:
 
 private:
     static constexpr uint32_t kAlignUs = 500000U;
-    static constexpr uint32_t kSweepUs = 5000000U; // 2.5 electrical turns.
-    HallCalibration result_{};
-    HallCalibration saved_result_{};
-    bool saved_success_{false};
-    uint64_t start_us_{0};
-    uint8_t hall_state_{0};
-    uint8_t last_state_{0};
-    uint8_t transitions_{0};
-    uint8_t samples_[6]{};
+    static constexpr uint32_t kSweepUs = 5000000U;
+    uint64_t start_us_{0U};
     bool sample_valid_{false};
-    bool started_{false};
-    bool have_state_{false};
     bool complete_{false};
-    bool success_{false};
 };

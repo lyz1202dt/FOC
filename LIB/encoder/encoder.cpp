@@ -30,9 +30,9 @@ bool Encoder::get_value(float& rad, float& omega, uint64_t* sample_time_us)
     return sample_time != 0U && (BSP::get_time_us() - sample_time) <= 2000U;
 }
 
-bool Encoder::get_calibration_value(float& value, float& omega, uint64_t* sample_time_us)
+bool Encoder::calib(bool)
 {
-    return get_value(value, omega, sample_time_us);
+    return true;
 }
 
 void Encoder::record_value(float rad)

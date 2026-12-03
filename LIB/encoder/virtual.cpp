@@ -20,3 +20,7 @@ bool VirtualEncoder::get_value(float& rad, float& omega, uint64_t* sample_time_u
     }
     return false;
 }
+
+bool VirtualEncoder::calib(bool) {
+    return false;
+}

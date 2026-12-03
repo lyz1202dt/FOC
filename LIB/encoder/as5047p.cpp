@@ -1,4 +1,5 @@
 #include "as5047p.hpp"
+#include "hardware.hpp"
 #include "task.h"
 
 namespace {
@@ -82,7 +83,22 @@ bool AS5047P::init() {
 }
 
 bool AS5047P::get_value(float& rad, float& omega, uint64_t* sample_time_us) {
-    const bool available = Encoder::get_value(rad, omega, sample_time_us);
+    uint64_t sample_us = 0U;
+    const bool available = Encoder::get_value(rad, omega, &sample_us);
+    if (sample_time_us != nullptr) *sample_time_us = sample_us;
+    if (calibrating_.load(std::memory_order_acquire)) {
+        const uint32_t mask = __get_PRIMASK();
+        __disable_irq();
+        if (available) {
+            if (calibration_start_us_ == 0U) calibration_start_us_ = BSP::get_time_us();
+            calibration_rad_ = rad;
+            calibration_sample_us_ = sample_us;
+        } else {
+            calibration_start_us_ = 0U;
+            calibration_sample_us_ = 0U;
+        }
+        __set_PRIMASK(mask);
+    }
     bool expected = false;
     if (!read_pending_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
         return available;
@@ -94,4 +110,22 @@ bool AS5047P::get_value(float& rad, float& omega, uint64_t* sample_time_us) {
         read_pending_.store(false, std::memory_order_release);
     }
     return available;
+}
+
+bool AS5047P::calib(bool enable) {
+    if (enable) {
+        calibration_start_us_ = calibration_sample_us_ = 0U;
+        calibrating_.store(true, std::memory_order_release);
+        return true;
+    }
+    const uint64_t now = BSP::get_time_us();
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    calibrating_.store(false, std::memory_order_release);
+    const uint64_t start_us = calibration_start_us_;
+    const uint64_t sample_us = calibration_sample_us_;
+    const float offset = calibration_rad_;
+    __set_PRIMASK(mask);
+    return start_us != 0U && now - start_us >= 2000000U && sample_us != 0U
+        && now - sample_us <= 2000U && flash.write_value("foc/offset", offset) && flash.fresh();
 }

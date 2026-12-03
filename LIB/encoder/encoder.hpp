@@ -8,10 +8,8 @@ public:
     explicit Encoder(Flash &flash);
     virtual ~Encoder();
     virtual bool init();                         //启动编码器采样
-    virtual bool has_sensor() const { return true; }
     virtual bool get_value(float& rad, float& omega, uint64_t* sample_time_us = nullptr);
-    virtual bool get_calibration_value(float& value, float& omega,
-                                       uint64_t* sample_time_us = nullptr);
+    virtual bool calib(bool enable);
     uint32_t error_;
 protected:
     void record_value(float rad);       //线程安全存储数值和时间戳

@@ -17,6 +17,7 @@ public:
     AS5600(Flash& flash, BSP::I2CBus& bus, bool use_angle_when_magnet_weak = true);
     bool init() override;
     bool get_value(float& rad, float& omega, uint64_t* sample_time_us = nullptr) override;
+    bool calib(bool enable) override;
     bool GetMagnetStatus(MagnetStatus& status) const;
 private:
     BSP::I2CBus& bus_;
@@ -28,4 +29,8 @@ private:
     std::atomic<uint32_t> read_started_us_{0U};
     std::atomic<bool> recovery_pending_{false};
     TaskHandle_t recovery_task_ = nullptr;
+    std::atomic<bool> calibrating_{false};
+    uint64_t calibration_start_us_{0U};
+    uint64_t calibration_sample_us_{0U};
+    float calibration_rad_{0.0f};
 };

@@ -15,11 +15,7 @@ public:
 
 private:
     static constexpr uint64_t kAlignmentTimeUs = 2000000U;
-    float measured_rad_{0.0f};
-    float offset_{0.0f};
-    float saved_offset_{0.0f};
     uint64_t alignment_start_us_{0U};
     bool sample_valid_{false};
-    bool aligning_{false};
     bool complete_{false};
 };

@@ -7,21 +7,16 @@ EncoderCalib::EncoderCalib(Flash& flash)
 }
 
 void EncoderCalib::reset() {
-    measured_rad_       = 0.0f;
-    offset_             = 0.0f;
     alignment_start_us_ = 0U;
     sample_valid_       = false;
-    aligning_           = false;
     complete_           = false;
 }
 
 void EncoderCalib::set_measure(
     const float& c1, const float& c2, const float& c3, const float& vbus, const float& rad, const bool& rad_is_trustable) {
     sample_valid_ = rad_is_trustable && std::isfinite(rad);
-    if (sample_valid_) {
-        measured_rad_ = rad;
-    } else {
-        aligning_ = false;
+    if (!sample_valid_) {
+        alignment_start_us_ = 0U;
     }
 }
 
@@ -34,12 +29,10 @@ bool EncoderCalib::get_output(float& v1, float& v2, float& v3) {
         return false;
     }
     const uint64_t now = BSP::get_time_us();
-    if (!aligning_) {
+    if (alignment_start_us_ == 0U) {
         alignment_start_us_ = now;
-        aligning_           = true;
     }
     if (now - alignment_start_us_ >= kAlignmentTimeUs) {
-        offset_   = measured_rad_;
         complete_ = true;
         return true;
     }
@@ -53,13 +46,10 @@ bool EncoderCalib::take_result() {
     const uint32_t interrupt_mask = __get_PRIMASK();
     __disable_irq();
     const bool complete = complete_;
-    if (complete) {
-        saved_offset_ = offset_;
-    }
     __set_PRIMASK(interrupt_mask);
     return complete;
 }
 
 bool EncoderCalib::save_result() {
-    return flash.write_value("foc/offset", saved_offset_) && flash.fresh();
+    return true;
 }
